@@ -52,6 +52,10 @@ class LateEventCorrelator:
     def alerts(self) -> list[Alert]:
         return list(self._alerts)
 
+    @property
+    def stored_failure_count(self) -> int:
+        return sum(len(failures) for failures in self._failures_by_account.values())
+
     def process_event(self, event: LoginEvent) -> list[Alert]:
         """Process a single incoming event and return any newly emitted alerts."""
         self._stats.total_events += 1
@@ -74,7 +78,10 @@ class LateEventCorrelator:
         self._seen_event_ids.add(event.event_id)
         self._stats.accepted_events += 1
 
-        if self._max_event_time is None or event.event_time > self._max_event_time:
+        max_time_advanced = (
+            self._max_event_time is None or event.event_time > self._max_event_time
+        )
+        if max_time_advanced:
             self._max_event_time = event.event_time
 
         if event.outcome == "failure":
@@ -83,7 +90,13 @@ class LateEventCorrelator:
             self._pending_successes.append(event)
 
         # 4. Evaluate pending successes whose evaluation point has passed the watermark
-        return self._evaluate_ready_successes()
+        alerts = self._evaluate_ready_successes()
+
+        # 5. Prune failures that can no longer fall within any future/pending success window
+        if max_time_advanced:
+            self._prune_expired_failures()
+
+        return alerts
 
     def flush(self) -> list[Alert]:
         """Evaluate all remaining pending successes at end-of-stream."""
@@ -103,6 +116,22 @@ class LateEventCorrelator:
             self.process_event(event)
         self.flush()
         return list(self._alerts)
+
+    def _prune_expired_failures(self) -> int:
+        wm = self.watermark
+        if wm is None:
+            return 0
+
+        cutoff = wm - self.window
+        pruned = 0
+        for account, failures in list(self._failures_by_account.items()):
+            remaining = [f for f in failures if f.event_time >= cutoff]
+            pruned += len(failures) - len(remaining)
+            if remaining:
+                self._failures_by_account[account] = remaining
+            else:
+                del self._failures_by_account[account]
+        return pruned
 
     def _evaluate_ready_successes(self) -> list[Alert]:
         wm = self.watermark

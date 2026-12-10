@@ -8,6 +8,7 @@ Dağıtık güvenlik loglarında olayların sırasız (out-of-order), geç (late
 - **Geç Gelen Olay Toleransı (Watermark):** Akışta görülen en büyük olay zamanı `max_event_time` olarak takip edilir ve `watermark = max_event_time - 2dk` şeklinde hesaplanır. Olay zamanı `watermark`'a eşit veya büyük olan (en fazla 2 dakika geciken, sınır dahil) olaylar kabul edilir; 2 dakikadan daha geç gelen olaylar düşürülür (`late_dropped_events`).
 - **Tekilleştirme (Deduplication):** Aynı `event_id` ile tekrar gelen olaylar yalnızca bir kez işlenir; yinelenen kayıtlar `duplicate_events` sayacına yansıtılır.
 - **Akış Sonu Değerlendirmesi (EOF Flush):** Başarılı giriş olayları, `watermark` ilgili olay zamanını geçene kadar bekletilir. Akış bittiğinde (`flush()`) bekleyen tüm başarılı giriş olayları değerlendirilir ve gerekli alarmlar üretilir.
+- **Sınırlı Bellek (Watermark Tabanlı Budama):** `watermark` ilerledikçe, olay zamanı `watermark - pencere` (`watermark - 5dk`) eşiğinden kesin olarak eski olan (`event_time < watermark - window`) başarısız giriş kayıtları bellekten temizlenir. Tam sınır değerindeki (`event_time == watermark - window`) kayıtlar korunur; böylece olası bir sınır-zamanlı başarılı giriş için alarm doğruluğu bozulmadan bellek kullanımı sınırlı tutulur.
 
 ## JSONL Girdi Formatı
 
@@ -42,4 +43,12 @@ Proje yalnızca Python standart kütüphanesini (`unittest`) kullanır:
 
 ```powershell
 python -m unittest discover -s tests -v
+```
+
+## Sınırlı Bellek (Budama) Karşılaştırma Deneyi
+
+Eski (budamasız) sürüm ile yeni (`watermark - window` budamalı) sürümü 12.000 olaylık deterministik bir sentetik akış üzerinde karşılaştırmak, bellek kullanımındaki düşüşü görmek ve üretilen tüm alarmların ile istatistiklerin %100 aynı kaldığını doğrulamak için:
+
+```powershell
+python scripts\compare_pruning.py
 ```

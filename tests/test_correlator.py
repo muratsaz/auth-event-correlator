@@ -233,6 +233,127 @@ class TestLateEventCorrelator(unittest.TestCase):
         self.assertEqual(flushed_alerts[0].event_ids, ("c1", "c2", "c3", "c4"))
         self.assertEqual(correlator.stats.alerts_generated, 2)
 
+    def test_prune_preserves_exact_boundary_and_removes_older(self) -> None:
+        correlator = LateEventCorrelator(
+            window=timedelta(minutes=5),
+            allowed_lateness=timedelta(minutes=2),
+            min_failures=3,
+        )
+        failures = [
+            _make_event("f1", "ayse.yilmaz", "2026-01-15T09:59:59Z", "failure"),
+            _make_event("f2", "ayse.yilmaz", "2026-01-15T10:00:00Z", "failure"),
+            _make_event("f3", "ayse.yilmaz", "2026-01-15T10:00:01Z", "failure"),
+        ]
+        for event in failures:
+            correlator.process_event(event)
+        self.assertEqual(correlator.stored_failure_count, 3)
+
+        # Advance max_event_time to 10:07:00 -> wm = 10:05:00, cutoff = 10:00:00.
+        # 09:59:59 is strictly < cutoff and pruned; 10:00:00 and 10:00:01 remain.
+        correlator.process_event(
+            _make_event("s-other-1", "mehmet.demir", "2026-01-15T10:07:00Z", "success")
+        )
+        self.assertEqual(correlator.stored_failure_count, 2)
+        remaining_ids = [
+            ev.event_id for ev in correlator._failures_by_account["ayse.yilmaz"]
+        ]
+        self.assertEqual(remaining_ids, ["f2", "f3"])
+
+        # Advance max_event_time to 10:07:01 -> wm = 10:05:01, cutoff = 10:00:01.
+        # 10:00:00 is now pruned; 10:00:01 remains.
+        correlator.process_event(
+            _make_event("s-other-2", "mehmet.demir", "2026-01-15T10:07:01Z", "success")
+        )
+        self.assertEqual(correlator.stored_failure_count, 1)
+        remaining_ids = [
+            ev.event_id for ev in correlator._failures_by_account["ayse.yilmaz"]
+        ]
+        self.assertEqual(remaining_ids, ["f3"])
+
+    def test_pending_alert_evidence_not_pruned_early(self) -> None:
+        correlator = LateEventCorrelator(
+            window=timedelta(minutes=5),
+            allowed_lateness=timedelta(minutes=2),
+            min_failures=3,
+        )
+        events = [
+            _make_event("f1", "ayse.yilmaz", "2026-01-15T10:00:00Z", "failure"),
+            _make_event("f2", "ayse.yilmaz", "2026-01-15T10:00:30Z", "failure"),
+            _make_event("f3", "ayse.yilmaz", "2026-01-15T10:01:00Z", "failure"),
+            _make_event("s1", "ayse.yilmaz", "2026-01-15T10:05:00Z", "success"),
+        ]
+        for event in events:
+            self.assertEqual(correlator.process_event(event), [])
+
+        # Advance max_event_time to 10:07:00 -> wm = 10:05:00 (success still pending),
+        # cutoff = 10:00:00 (f1 at 10:00:00 is preserved).
+        alerts_at_boundary = correlator.process_event(
+            _make_event("s-other-1", "mehmet.demir", "2026-01-15T10:07:00Z", "success")
+        )
+        self.assertEqual(alerts_at_boundary, [])
+        self.assertEqual(correlator.stored_failure_count, 3)
+
+        # Advance max_event_time to 10:07:01 -> wm = 10:05:01 > 10:05:00, cutoff = 10:00:01.
+        # Pending success at 10:05:00 must be evaluated BEFORE f1 (10:00:00) is pruned.
+        alerts_after = correlator.process_event(
+            _make_event("s-other-2", "mehmet.demir", "2026-01-15T10:07:01Z", "success")
+        )
+        self.assertEqual(len(alerts_after), 1)
+        self.assertEqual(alerts_after[0].account, "ayse.yilmaz")
+        self.assertEqual(alerts_after[0].event_ids, ("f1", "f2", "f3", "s1"))
+        # After evaluation, f1 (10:00:00 < 10:00:01) has been pruned.
+        self.assertEqual(correlator.stored_failure_count, 2)
+
+    def test_pruned_failure_duplicate_still_counted_as_duplicate(self) -> None:
+        correlator = LateEventCorrelator(
+            window=timedelta(minutes=5),
+            allowed_lateness=timedelta(minutes=2),
+            min_failures=3,
+        )
+        original_failure = _make_event(
+            "f1", "ayse.yilmaz", "2026-01-15T10:00:00Z", "failure"
+        )
+        correlator.process_event(original_failure)
+        self.assertEqual(correlator.stored_failure_count, 1)
+
+        # Advance max_event_time past 10:07:00 so f1 is pruned (cutoff = 10:01:00).
+        correlator.process_event(
+            _make_event("s-other", "mehmet.demir", "2026-01-15T10:08:00Z", "success")
+        )
+        self.assertEqual(correlator.stored_failure_count, 0)
+
+        accepted_before = correlator.stats.accepted_events
+        late_dropped_before = correlator.stats.late_dropped_events
+        duplicates_before = correlator.stats.duplicate_events
+
+        # Re-sending the pruned failure's exact event_id counts as a duplicate.
+        correlator.process_event(original_failure)
+        self.assertEqual(correlator.stats.duplicate_events, duplicates_before + 1)
+        self.assertEqual(correlator.stats.late_dropped_events, late_dropped_before)
+        self.assertEqual(correlator.stats.accepted_events, accepted_before)
+
+    def test_empty_account_keys_removed_on_prune(self) -> None:
+        correlator = LateEventCorrelator(
+            window=timedelta(minutes=5),
+            allowed_lateness=timedelta(minutes=2),
+            min_failures=3,
+        )
+        correlator.process_event(
+            _make_event("f1", "ayse.yilmaz", "2026-01-15T10:00:00Z", "failure")
+        )
+        correlator.process_event(
+            _make_event("f2", "ayse.yilmaz", "2026-01-15T10:00:30Z", "failure")
+        )
+        self.assertIn("ayse.yilmaz", correlator._failures_by_account)
+        self.assertEqual(correlator.stored_failure_count, 2)
+
+        # Advance max_event_time so cutoff = 10:01:00, expiring all ayse.yilmaz failures.
+        correlator.process_event(
+            _make_event("s-other", "mehmet.demir", "2026-01-15T10:08:00Z", "success")
+        )
+        self.assertNotIn("ayse.yilmaz", correlator._failures_by_account)
+        self.assertEqual(correlator.stored_failure_count, 0)
+
 
 if __name__ == "__main__":
     unittest.main()

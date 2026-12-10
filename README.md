@@ -52,3 +52,17 @@ Eski (budamasız) sürüm ile yeni (`watermark - window` budamalı) sürümü 12
 ```powershell
 python scripts\compare_pruning.py
 ```
+
+## SQLite Durum Kalıcılığı ve Kaldığı Yerden Devam (Checkpoint / Resume)
+
+CLI, `--state-db` seçeneği verildiğinde korelasyon durumunu (görülen `event_id` kayıtları, aktif başarısız girişler, bekleyen başarılı girişler, watermark/istatistikler, okuma ofseti ve üretilmiş alarmlar) SQLite veritabanına atomik olarak kaydeder. Süreç kesintiye uğrasa dahi aynı `--state-db` ile yeniden başlatıldığında kaldığı yerden devam eder ve eski alarmları tekrar yayınlamaz:
+
+- `--state-db <dosya>`: Kalıcı durumun saklanacağı SQLite veritabanı yolu.
+- `--max-events <N>`: Belirtilen sayıda olay işlenip kaydedildikten sonra süreci durdurur (kesinti simülasyonu için).
+- `--no-flush`: Dosya/limit sonunda `flush()` çağrısını atlar; bekleyen başarılı girişler veritabanında korunur.
+
+`seed=42` ile üretilen 10.000 olaylık akışta kesintisiz çalışma ile 5.000. olayda kesilip yeni bir süreçte devam eden iki aşamalı çalışmanın birebir aynı 356 benzersiz alarmı (0 tekrar yayın) ürettiğini doğrulamak için:
+
+```powershell
+python scripts\verify_resume.py
+```

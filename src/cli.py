@@ -9,6 +9,7 @@ from pathlib import Path
 
 from src.correlator import LateEventCorrelator
 from src.models import Alert, CorrelationStats, format_utc_timestamp
+from src.state_store import SQLiteStateStore
 
 
 def _ensure_utf8_streams() -> None:
@@ -55,6 +56,23 @@ def build_parser() -> argparse.ArgumentParser:
         default=3,
         help="Alarm için gereken minimum başarısız giriş sayısı (varsayılan: 3).",
     )
+    parser.add_argument(
+        "--state-db",
+        type=Path,
+        default=None,
+        help="SQLite durum (checkpoint/resume) dosyası yolu.",
+    )
+    parser.add_argument(
+        "--max-events",
+        type=int,
+        default=None,
+        help="Bu çalıştırmada en fazla N olay işleyip flush yapmadan dur.",
+    )
+    parser.add_argument(
+        "--no-flush",
+        action="store_true",
+        help="Dosya sonuna ulaşılsa bile flush çağırma.",
+    )
     return parser
 
 
@@ -81,7 +99,7 @@ def format_summary(
             trigger_ts = format_utc_timestamp(alert.trigger_event_time)
             evidence = ", ".join(alert.event_ids)
             lines.append(
-                f"  {index}. Hesap: {alert.account} | "
+                f"  {index}. [{alert.alert_id}] Hesap: {alert.account} | "
                 f"Tetikleyen: {alert.trigger_event_id} ({trigger_ts}) | "
                 f"Dayanak olaylar: {evidence}"
             )
@@ -94,19 +112,30 @@ def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
+    state_store: SQLiteStateStore | None = None
     try:
+        if args.state_db is not None:
+            state_store = SQLiteStateStore(args.state_db)
         correlator = LateEventCorrelator(
             window=timedelta(minutes=args.window_minutes),
             allowed_lateness=timedelta(minutes=args.lateness_minutes),
             min_failures=args.min_failures,
+            state_store=state_store,
         )
-        alerts = correlator.process_file(args.input_jsonl)
+        alerts = correlator.process_file(
+            args.input_jsonl,
+            max_events=args.max_events,
+            flush_on_eof=not args.no_flush,
+        )
     except FileNotFoundError:
         print(f"Hata: Dosya bulunamadı: {args.input_jsonl}", file=sys.stderr)
         return 1
     except ValueError as exc:
         print(f"Hata: {exc}", file=sys.stderr)
         return 1
+    finally:
+        if state_store is not None:
+            state_store.close()
 
     if args.as_json:
         payload = {

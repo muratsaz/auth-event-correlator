@@ -1,7 +1,8 @@
 from __future__ import annotations
 
+import hashlib
 import json
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
@@ -37,6 +38,26 @@ class LoginEvent:
             raise ValueError(f"outcome must be one of {sorted(VALID_OUTCOMES)}, got {self.outcome!r}")
         object.__setattr__(self, "event_time", self.event_time.astimezone(timezone.utc))
 
+    def to_dict(self) -> dict[str, str]:
+        return {
+            "event_id": self.event_id,
+            "account": self.account,
+            "event_time": format_utc_timestamp(self.event_time),
+            "outcome": self.outcome,
+        }
+
+
+def compute_alert_id(
+    rule: str,
+    account: str,
+    trigger_event_id: str,
+    event_ids: Sequence[str],
+) -> str:
+    """Compute a deterministic, content-addressed identifier for an alert."""
+    raw = f"{rule}|{account}|{trigger_event_id}|{','.join(event_ids)}"
+    digest = hashlib.sha256(raw.encode("utf-8")).hexdigest()[:16]
+    return f"alert-{digest}"
+
 
 @dataclass(frozen=True)
 class Alert:
@@ -45,9 +66,24 @@ class Alert:
     trigger_event_time: datetime
     event_ids: tuple[str, ...]
     rule: str = "failed_logins_before_success"
+    alert_id: str = ""
+
+    def __post_init__(self) -> None:
+        if not self.alert_id:
+            object.__setattr__(
+                self,
+                "alert_id",
+                compute_alert_id(
+                    self.rule,
+                    self.account,
+                    self.trigger_event_id,
+                    self.event_ids,
+                ),
+            )
 
     def to_dict(self) -> dict[str, Any]:
         return {
+            "alert_id": self.alert_id,
             "rule": self.rule,
             "account": self.account,
             "trigger_event_id": self.trigger_event_id,

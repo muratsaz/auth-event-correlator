@@ -1,0 +1,4 @@
+{"event_id": "evt-1", "account": "ayse.yilmaz", "event_time": "2026-01-15T10:00:00Z", "outcome": "failure"}
+{"event_id": "evt-2", "account": "ayse.yilmaz", "event_time": "2026-01-15T10:00:30Z", "outcome": "failure"}
+{"event_id": "evt-3", "account": "ayse.yilmaz", "event_time": "2026-01-15T10:01:00Z", "outcome": "failure"}
+{"event_id": "evt-4", "account": "ayse.yilmaz", "event_time": "2026-01-15T10:01:30Z", "outcome": "success"}
